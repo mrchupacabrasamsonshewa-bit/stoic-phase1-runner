@@ -1,19 +1,92 @@
 name: Stoic Phase 1 Runner
 on:
   workflow_dispatch:
+    inputs:
+      blender_version:
+        description: "Blender version"
+        required: false
+        default: "4.2.3"
+      frames:
+        description: "Frame range (e.g. 1-5)"
+        required: false
+        default: "1-5"
+      look:
+        description: "Look preset"
+        required: false
+        default: "default"
 
 jobs:
   run-phase1:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workdir/stoic_phase1
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Unzip package and check contents
+      - name: Unzip package
         run: |
           mkdir -p workdir
           unzip -o stoic_phase1_v2_1.zip -d workdir
-          ls -la workdir/stoic_phase1
-          cat workdir/stoic_phase1/github/bakeoff.yml
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg xvfb libx11-6 libxkbcommon0 libsm6 libice6 libxrender1 libgl1 fonts-dejavu-core
+          python -m pip install -q -r requirements.txt
+
+      - name: Blender ${{ inputs.blender_version || '4.2.3' }}
+        run: |
+          V="${{ inputs.blender_version || '4.2.3' }}"
+          MAJOR="${V%%.*}"
+          mkdir -p "$RUNNER_TEMP/blender"
+          curl -L --fail -o "$RUNNER_TEMP/blender.tar.xz" \
+            "https://download.blender.org/release/Blender${MAJOR}.${V#*.}/blender-${V}-linux-x64.tar.xz" || \
+          curl -L --fail -o "$RUNNER_TEMP/blender.tar.xz" \
+            "https://download.blender.org/release/Blender${MAJOR}.2/blender-${V}-linux-x64.tar.xz"
+          tar -xf "$RUNNER_TEMP/blender.tar.xz" -C "$RUNNER_TEMP/blender" --strip-components=1
+          "$RUNNER_TEMP/blender/blender" --version
+
+      - name: Timeline (offline test voice)
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          python audio/voice_gen.py --episode content/test_episode.json --pron config/pronunciation.json --out "$RUNNER_TEMP/work" --provider test-tone
+          python audio/foley_sync.py --episode content/test_episode.json --out "$RUNNER_TEMP/work"
+
+      - name: Assets (CC0 from Poly Haven)
+        continue-on-error: true
+        run: |
+          python render/run_render.py assets --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/work/assets"
+
+      - name: Bake-off on the real scene (Cycles, CPU)
+        run: |
+          python render/run_render.py bakeoff --engine cycles --device cpu \
+            --frames "${{ inputs.frames || '1-5' }}" \
+            --look "${{ inputs.look || 'default' }}" \
+            --blender "$RUNNER_TEMP/blender/blender" \
+            --work "$RUNNER_TEMP/work" \
+            --assets "$RUNNER_TEMP/work/assets" \
+            --timeout 5400
+
+      - name: Show the report
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/work/bakeoff_report.txt" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bakeoff-cycles-cpu
+          path: |
+            ${{ runner.temp }}/work/bakeoff_report.json
+            ${{ runner.temp }}/work/bakeoff_report.txt
+            ${{ runner.temp }}/work/bakeoff/*.png
+            ${{ runner.temp }}/work/bakeoff/*.log
+            ${{ runner.temp }}/work/bakeoff/*_report.json
