@@ -1,0 +1,19 @@
+name: Stoic Phase 1 Runner
+on:
+  workflow_dispatch:
+
+jobs:
+  run-phase1:
+    runs-on: ubuntu-latest
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip package and check contents
+        run: |
+          mkdir -p workdir
+          unzip -o stoic_phase1_v2_1.zip -d workdir
+          ls -la workdir/stoic_phase1
+          cat workdir/stoic_phase1/github/bakeoff.yml
